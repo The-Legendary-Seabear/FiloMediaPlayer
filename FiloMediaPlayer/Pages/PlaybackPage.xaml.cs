@@ -32,6 +32,22 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
     private readonly BookmarkTimelineDrawable _bookmarkTimelineDrawable = new();
     private List<BookmarkResponse> _timelineBookmarks = new();
 
+    // Moves automatic advancement (MediaEnded) onto the UI thread and drops
+    // stale, overlapping or duplicate ends. See AutoAdvanceCoordinator.
+    private readonly Playback.AutoAdvanceCoordinator _autoAdvance = new(
+        work => MainThread.BeginInvokeOnMainThread(async () =>
+        {
+            try
+            {
+                await work();
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Playback: automatic advance failed: {ex}");
+            }
+        }),
+        message => Debug.WriteLine($"Playback: {message}"));
+
     public enum PlaybackMode
     {
         Normal,
@@ -67,9 +83,11 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
 
         BookmarkPanel.SeekRequested += async (sender, seconds) =>
         {
-            await MediaPlayer.SeekTo(
+            await SeekPlayerAsync(
                 TimeSpan.FromSeconds(seconds));
         };
+
+        Unloaded += OnPageUnloaded;
 
         BookmarkPanel.AddRequested += (sender, e) => OpenBookmarkEditor();
 
@@ -249,6 +267,15 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
     {
         base.OnAppearing();
 
+        _owningSection ??= FindOwningShellSection();
+
+        // Only possible if a released page is shown again: start over.
+        if (_playerReleased)
+        {
+            _playerReleased = false;
+            _playbackInitialized = false;
+        }
+
         // Opening and closing modals can trigger OnAppearing again.
         // Do not reload playback or destroy the bookmark editor.
         if (_playbackInitialized)
@@ -300,7 +327,26 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
 
 
 
+    // Every track load goes through here (initial, Next, Previous, loop and
+    // automatic advance), on the UI thread.
     private async Task<bool> LoadPlaybackMedia()
+    {
+        if (!MainThread.IsMainThread)
+            Debug.WriteLine("Playback: WARNING LoadPlaybackMedia called off the UI thread.");
+
+        _autoAdvance.BeginLoad();
+
+        try
+        {
+            return await LoadPlaybackMediaCore();
+        }
+        finally
+        {
+            _autoAdvance.EndLoad();
+        }
+    }
+
+    private async Task<bool> LoadPlaybackMediaCore()
     {
         // Never leave an editor tied to the previous song/video open.
         CloseBookmarkEditor();
@@ -346,6 +392,22 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
                 return false;
             }
 
+            // The page was left while the request was in flight.
+            if (_playerReleased)
+                return false;
+
+            // Default: the presigned URL, exactly as before.
+            MediaSource playbackSource = playbackMedia.PlaybackUrl;
+            string? sourceLabel = null;
+
+#if DEBUG
+            (playbackSource, sourceLabel) =
+                await PrepareDiagnosticSourceAsync(playbackMedia, playbackSource);
+
+            if (_playerReleased)
+                return false;
+#endif
+
             await MainThread.InvokeOnMainThreadAsync(() =>
             {
                 BindingContext = playbackMedia;
@@ -368,9 +430,16 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
 
 #if WINDOWS
                 InspectWindowsPlayer(_currentNormalizationGainDb);
+
+                _diagnostics?.BeginTrack(
+                    playbackMedia.MediaFileId,
+                    playbackMedia.ContentType,
+                    playbackMedia.PlaybackUrl,
+                    sourceLabel);
 #endif
 
-                MediaPlayer.Source = playbackMedia.PlaybackUrl;
+                MediaPlayer.Source = playbackSource;
+                _autoAdvance.SourceAssigned();
 
                 //MediaPlayer.Source = MediaSource.FromFile(@"C:\Users\akohn\Downloads\Elden Ring - Putrescent Knight.mov");
             });
@@ -403,7 +472,9 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"Playback loading error: {ex}");
+            Debug.WriteLine(
+                $"Playback loading error (HRESULT 0x{ex.HResult:X8}, " +
+                $"{(MainThread.IsMainThread ? "UI" : "worker")} thread): {ex}");
 
             await ShowPlaybackAlertAsync(
                 "Playback Error",
@@ -454,6 +525,14 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
     {
         MainThread.BeginInvokeOnMainThread(() =>
         {
+            if (_playerReleased)
+                return;
+
+#if DEBUG
+            // The previous experimental source is no longer being read.
+            _sourceExperiment?.ReleaseRetired();
+#endif
+
             PlaybackSlider.Maximum = MediaPlayer.Duration.TotalSeconds;
             _bookmarkTimelineDrawable.DurationSeconds = MediaPlayer.Duration.TotalSeconds;
             BookmarkTimelineGraphics.Invalidate();
@@ -467,17 +546,27 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
         });
     }
 
-    private async void OnMediaEnded(object sender, EventArgs e)
+    // Raised on a Media Foundation worker thread, never the UI thread. The
+    // advance itself runs on the UI thread, like the Next button.
+    private void OnMediaEnded(object sender, EventArgs e)
     {
-        if (_isLoopEnabled)
-        {
-            await LoadPlaybackMedia();
-        }
-        else
-        {
-            await MoveToNextSong();
-        }
+        if (_playerReleased)
+            return;
 
+        _autoAdvance.OnMediaEnded(async () =>
+        {
+            if (_playerReleased)
+                return;
+
+            if (_isLoopEnabled)
+            {
+                await LoadPlaybackMedia();
+            }
+            else
+            {
+                await MoveToNextSong();
+            }
+        });
     }
 
     private async void OnNextClicked(object sender, EventArgs e)
@@ -688,7 +777,7 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
     private async void OnSeekCompleted(object sender, EventArgs e)
     {
         var newPosition = TimeSpan.FromSeconds(PlaybackSlider.Value);
-        await MediaPlayer.SeekTo(newPosition);
+        await SeekPlayerAsync(newPosition);
         _isSeeking = false;
         _bookmarkEditor?.UpdateCurrentPosition(MediaPlayer.Position.TotalSeconds);
     }
@@ -1090,6 +1179,232 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
             .ToString(@"hh\:mm\:ss");
     }
 
+    // All app-initiated seeks go through here so the diagnostics can tell
+    // seek-induced buffering apart from real stalls.
+    private Task SeekPlayerAsync(TimeSpan position)
+    {
+#if WINDOWS
+        _diagnostics?.NoteSeekRequested();
+#endif
+        return MediaPlayer.SeekTo(position);
+    }
+
+
+    //-----------------------------------------LIFETIME-----------------------------------------
+
+    // The MediaElement is not cleaned up automatically on Windows: the
+    // native player (and its HTTP download) outlives the page unless the
+    // handler is disconnected. It is released only when this page is
+    // genuinely removed from navigation, never when it is merely covered
+    // by another page, so navigating back to it keeps playback intact.
+
+    private bool _playerReleased;
+    private ShellSection? _owningSection;
+    private Shell? _navigatedSubscription;
+
+    protected override void OnNavigatedTo(NavigatedToEventArgs args)
+    {
+        base.OnNavigatedTo(args);
+
+        _owningSection ??= FindOwningShellSection();
+
+        // We are the visible page again: no removal pending.
+        UnsubscribeFromShellNavigated();
+    }
+
+    protected override void OnNavigatedFrom(NavigatedFromEventArgs args)
+    {
+        base.OnNavigatedFrom(args);
+
+        // The navigation stack may not be final yet, so check now and again
+        // after Shell reports the navigation as complete.
+        if (ReleasePlayerIfRemoved("navigated from"))
+            return;
+
+        SubscribeToShellNavigated();
+    }
+
+    private void OnShellNavigated(object? sender, ShellNavigatedEventArgs e)
+    {
+        ReleasePlayerIfRemoved($"shell navigated ({e.Source})");
+    }
+
+    private void OnPageUnloaded(object? sender, EventArgs e)
+    {
+        // Covers removals without a navigation event on this page, such as
+        // the Shell being replaced at logout. A merely covered page is
+        // still in its section's stack and is left alone.
+        ReleasePlayerIfRemoved("unloaded");
+    }
+
+    private void SubscribeToShellNavigated()
+    {
+        if (_navigatedSubscription != null || _playerReleased)
+            return;
+
+        var shell = Shell.Current;
+
+        if (shell == null)
+            return;
+
+        shell.Navigated += OnShellNavigated;
+        _navigatedSubscription = shell;
+    }
+
+    private void UnsubscribeFromShellNavigated()
+    {
+        if (_navigatedSubscription == null)
+            return;
+
+        _navigatedSubscription.Navigated -= OnShellNavigated;
+        _navigatedSubscription = null;
+    }
+
+    private ShellSection? FindOwningShellSection()
+    {
+        for (Element? element = Parent; element != null; element = element.Parent)
+        {
+            if (element is ShellSection section)
+                return section;
+        }
+
+        return null;
+    }
+
+    private bool IsRemovedFromNavigation()
+    {
+        if (_owningSection is { } section)
+        {
+            if (!section.Stack.Contains(this))
+                return true;
+
+            // Still in its section, but the section no longer belongs to a
+            // Shell that is shown in a window (e.g. Shell replaced).
+            Element? element = section;
+
+            while (element != null && element is not Shell)
+                element = element.Parent;
+
+            return element is not Shell shell || shell.Window == null;
+        }
+
+        // Not hosted in Shell: removed once it has no parent and is in
+        // neither navigation stack.
+        return Parent == null &&
+               !Navigation.NavigationStack.Contains(this) &&
+               !Navigation.ModalStack.Contains(this);
+    }
+
+    private bool ReleasePlayerIfRemoved(string reason)
+    {
+        if (_playerReleased)
+            return true;
+
+        if (!IsRemovedFromNavigation())
+            return false;
+
+        ReleasePlayer(reason);
+        return true;
+    }
+
+    // Idempotent: only the first call does anything.
+    private void ReleasePlayer(string reason)
+    {
+        if (_playerReleased)
+            return;
+
+        _playerReleased = true;
+
+        Debug.WriteLine($"Playback: releasing player ({reason}).");
+
+        UnsubscribeFromShellNavigated();
+        CloseBookmarkEditor();
+
+        if (Diagnostics.PlaybackDiagnosticFlags.SkipPlayerCleanup)
+        {
+            // Debug-only A/B switch that reproduces the old leak.
+            Debug.WriteLine(
+                "Playback: player cleanup SKIPPED (FILO_DIAG_SKIP_PLAYER_CLEANUP).");
+            return;
+        }
+
+#if WINDOWS
+        ReleaseWindowsPlayer();
+#endif
+
+        try
+        {
+            MediaPlayer.Stop();
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Playback: stop during release failed: {ex.Message}");
+        }
+
+        try
+        {
+            // Clearing the source stops the native download even if the
+            // handler disconnect below does not dispose the player.
+            MediaPlayer.Source = null;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Playback: clearing source failed: {ex.Message}");
+        }
+
+        try
+        {
+            MediaPlayer.Handler?.DisconnectHandler();
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Playback: handler disconnect failed: {ex.Message}");
+        }
+
+#if DEBUG
+        // After the player is gone: stop any diagnostic download and release
+        // the experiment's stream or temporary file.
+        _experimentCts?.Cancel();
+        _sourceExperiment?.Dispose();
+        _sourceExperiment = null;
+#endif
+    }
+
+#if DEBUG
+    private Diagnostics.DiagnosticSourceExperiment? _sourceExperiment;
+    private CancellationTokenSource? _experimentCts;
+
+    // Debug-only, opt-in (see DiagnosticSourceExperiment). Returns the
+    // default source unchanged unless an experiment variable is set.
+    private async Task<(MediaSource Source, string? Label)> PrepareDiagnosticSourceAsync(
+        PlaybackMediaResponse media,
+        MediaSource defaultSource)
+    {
+        if (!Diagnostics.DiagnosticSourceExperiment.AnyEnabled)
+            return (defaultSource, null);
+
+        _sourceExperiment ??= new Diagnostics.DiagnosticSourceExperiment();
+
+        _experimentCts?.Cancel();
+        _experimentCts = new CancellationTokenSource();
+
+        try
+        {
+            var source = await _sourceExperiment.PrepareAsync(
+                media.ContentType,
+                media.PlaybackUrl,
+                _experimentCts.Token);
+
+            return (source ?? defaultSource, _sourceExperiment.CurrentLabel);
+        }
+        catch (OperationCanceledException)
+        {
+            // The page was left during the download; the caller checks.
+            return (defaultSource, null);
+        }
+    }
+#endif
+
 
 
     //-----------------------------------------WINDOWS-----------------------------------------------------------------------------------------------------------------------------------------
@@ -1104,6 +1419,9 @@ private Windows.Media.Playback.MediaPlayer?
 
 private Windows.Foundation.Collections.PropertySet?
     _normalizationConfiguration;
+
+private FiloMediaPlayer.Diagnostics.WindowsPlaybackDiagnostics?
+    _diagnostics;
 #endif
 
 
@@ -1129,6 +1447,23 @@ private void InspectWindowsPlayer(double gainDb)
     {
         Debug.WriteLine(
             "Normalization: Native MediaPlayer not found.");
+        return;
+    }
+
+    _diagnostics ??= new FiloMediaPlayer.Diagnostics.WindowsPlaybackDiagnostics();
+    _diagnostics.Attach(nativePlayer);
+
+#if DEBUG
+    // Experiment C: include read-ahead stream statistics in sample lines.
+    _diagnostics.ExtraSampleInfo ??= () => _sourceExperiment?.CurrentStream?.GetStats().ToString();
+#endif
+
+    // Debug-only A/B switch for diagnosing buffering. Normalization stays
+    // attached unless FILO_DIAG_DISABLE_NORMALIZATION_EFFECT=1 is set.
+    if (FiloMediaPlayer.Diagnostics.PlaybackDiagnosticFlags.DisableNormalizationEffect)
+    {
+        Debug.WriteLine(
+            "Normalization: Effect NOT attached (FILO_DIAG_DISABLE_NORMALIZATION_EFFECT).");
         return;
     }
 
@@ -1219,7 +1554,7 @@ private async Task FlushWindowsAudioPipelineAsync()
         var offset = TimeSpan.FromMilliseconds(50);
         var position = MediaPlayer.Position;
 
-        await MediaPlayer.SeekTo(
+        await SeekPlayerAsync(
             position > offset ? position - offset : position + offset);
     }
     catch (Exception ex)
@@ -1234,10 +1569,34 @@ private void OnNativePlayerMediaFailed(
     Windows.Media.Playback.MediaPlayerFailedEventArgs args)
 {
     Debug.WriteLine(
-        $"Normalization: Native player failed: {args.Error}");
+        $"Normalization: Native player failed: {args.Error} " +
+        $"(HRESULT 0x{args.ExtendedErrorCode?.HResult ?? 0:X8})");
 
     Debug.WriteLine(
         $"Normalization: Error message: {args.ErrorMessage}");
+}
+
+// Detaches everything this page attached to the native player. The effect
+// itself is closed by Media Foundation when the player is disposed.
+private void ReleaseWindowsPlayer()
+{
+    if (_normalizationNativePlayer != null)
+    {
+        try
+        {
+            _normalizationNativePlayer.MediaFailed -= OnNativePlayerMediaFailed;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Playback: detaching MediaFailed failed: {ex.Message}");
+        }
+    }
+
+    _normalizationNativePlayer = null;
+    _normalizationConfiguration = null;
+
+    _diagnostics?.Dispose();
+    _diagnostics = null;
 }
 
 

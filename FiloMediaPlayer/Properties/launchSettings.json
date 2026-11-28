@@ -2,7 +2,10 @@
   "profiles": {
     "Windows Machine": {
       "commandName": "Project",
-      "nativeDebugging": false
+      "nativeDebugging": false,
+      "environmentVariables": {
+        "FILO_DIAG_PLAY_VIA_READAHEAD_STREAM": "1"
+      }
     }
   }
 }
