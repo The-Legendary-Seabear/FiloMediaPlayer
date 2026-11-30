@@ -24,16 +24,43 @@ internal sealed class RangeServingHandler : HttpMessageHandler
     public TimeSpan Delay { get; set; } = TimeSpan.Zero;
     public int? TruncateBodyTo { get; set; }
 
+    // Truncate the body of the Nth request (1-based) to this many bytes,
+    // like a connection dropping mid-download.
+    public ConcurrentDictionary<int, int> TruncateRequest { get; } = new();
+
+    // Awaited before responding to a range starting at the given offset.
+    public Func<long, CancellationToken, Task>? BeforeRespond { get; set; }
+
+    // Per-request status (e.g. 403 for an expired URL); null = serve normally.
+    public Func<HttpRequestMessage, HttpStatusCode?>? StatusFor { get; set; }
+
+    // Rewrites the Content-Range header the server reports.
+    public Func<long, long, long, ContentRangeHeaderValue>? ContentRangeOverride { get; set; }
+
+    public ConcurrentQueue<Uri> RequestedUris { get; } = new();
+
+    // Throw instead of responding (e.g. a socket error naming the host).
+    public Func<int, Exception?>? ThrowFor { get; set; }
+
+    public int Count => Volatile.Read(ref _count);
+
     private int _count;
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var range = request.Headers.Range?.Ranges.FirstOrDefault();
         Requests.Enqueue((request.Method, range?.From, range?.To, request.Headers.Authorization != null));
+        RequestedUris.Enqueue(request.RequestUri!);
         int n = Interlocked.Increment(ref _count);
 
         if (Delay > TimeSpan.Zero)
             await Task.Delay(Delay, cancellationToken);
+
+        if (BeforeRespond != null)
+            await BeforeRespond(range?.From ?? 0, cancellationToken);
+
+        if (ThrowFor?.Invoke(n) is { } toThrow)
+            throw toThrow;
 
         // A presigned GET URL's signature does not cover HEAD.
         if (request.Method == HttpMethod.Head)
@@ -42,8 +69,21 @@ internal sealed class RangeServingHandler : HttpMessageHandler
         if (AlwaysStatus is { } always)
             return new HttpResponseMessage(always) { Content = new StringContent("<Error><Code>AccessDenied</Code></Error>") };
 
+        if (StatusFor?.Invoke(request) is { } status)
+            return new HttpResponseMessage(status) { Content = new StringContent("<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>") };
+
         if (FailRequest.TryGetValue(n, out var failure))
             return new HttpResponseMessage(failure);
+
+        if (TruncateRequest.TryGetValue(n, out int cut) && range != null)
+        {
+            long cutFrom = range.From ?? 0;
+            long cutTo = Math.Min(range.To ?? _content.Length - 1, _content.Length - 1);
+            var partial = _content.AsSpan((int)cutFrom, Math.Min(cut, (int)(cutTo - cutFrom + 1))).ToArray();
+            var dropped = new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = new ByteArrayContent(partial) };
+            dropped.Content.Headers.ContentRange = new ContentRangeHeaderValue(cutFrom, cutTo, _content.Length);
+            return dropped;
+        }
 
         if (range == null || IgnoreRange)
         {
@@ -60,7 +100,8 @@ internal sealed class RangeServingHandler : HttpMessageHandler
             slice = slice[..truncate];
 
         var response = new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = new ByteArrayContent(slice) };
-        response.Content.Headers.ContentRange = new ContentRangeHeaderValue(from, to, _content.Length);
+        response.Content.Headers.ContentRange = ContentRangeOverride?.Invoke(from, to, _content.Length)
+            ?? new ContentRangeHeaderValue(from, to, _content.Length);
         return response;
     }
 }
@@ -82,7 +123,8 @@ public class HttpReadAheadStreamTests
         ReadAheadChunks = readAhead,
         MaxParallelFetches = 2,
         MaxCachedChunks = cache,
-        RequestTimeout = TimeSpan.FromSeconds(5)
+        IdleTimeout = TimeSpan.FromSeconds(5),
+        RetryBaseDelay = TimeSpan.FromMilliseconds(20)
     };
 
     private static async Task<byte[]> ReadAllAsync(Stream stream, int bufferSize = 333)
@@ -227,8 +269,8 @@ public class HttpReadAheadStreamTests
         var handler = new RangeServingHandler(Content(5_000)) { IgnoreRange = true };
         using var client = new HttpClient(handler);
 
-        var ex = await Assert.ThrowsAsync<IOException>(() => HttpReadAheadStream.OpenAsync(client, Url, SmallChunks()));
-        Assert.Contains("206", ex.Message);
+        var ex = await Assert.ThrowsAsync<RemoteMediaException>(() => HttpReadAheadStream.OpenAsync(client, Url, SmallChunks()));
+        Assert.Equal(RemoteMediaFailure.RangeNotSupported, ex.Kind);
     }
 
     [Fact]
@@ -237,11 +279,20 @@ public class HttpReadAheadStreamTests
         var handler = new RangeServingHandler(Content(5_000));
         using var client = new HttpClient(handler);
 
-        await using var stream = await HttpReadAheadStream.OpenAsync(client, Url, SmallChunks(readAhead: 0, cache: 4));
+        var options = new HttpReadAheadStreamOptions
+        {
+            ChunkSize = 1000,
+            ReadAheadChunks = 0,
+            MaxCachedChunks = 4,
+            RetryBaseDelay = TimeSpan.FromMilliseconds(10),
+            DemandRetryBudget = TimeSpan.FromMilliseconds(300)
+        };
+        await using var stream = await HttpReadAheadStream.OpenAsync(client, Url, options);
         handler.TruncateBodyTo = 10;
 
         stream.Position = 2_000;
-        await Assert.ThrowsAnyAsync<IOException>(() => stream.ReadAsync(new byte[100]).AsTask());
+        var ex = await Assert.ThrowsAsync<RemoteMediaException>(() => stream.ReadAsync(new byte[100]).AsTask());
+        Assert.True(ex.IsTransient);
         Assert.True(stream.GetStats().Retries >= 1);
     }
 

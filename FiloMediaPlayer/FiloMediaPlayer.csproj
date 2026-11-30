@@ -150,6 +150,15 @@
 
 	<ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
 		<ProjectReference Include="..\Filo.AudioEffects.Windows\Filo.AudioEffects.Windows.csproj" />
+
+		<!-- Load the normalization effect into the app's default
+		     AssemblyLoadContext when Media Foundation activates it through
+		     WinRT.Host.dll. In a self-contained publish the default isolated
+		     context fails (MissingMethodException in WinRT.Runtime,
+		     0x80131513), which made every track fail to play. This must be set
+		     in the app's runtimeconfig: the host's own copy is ignored once the
+		     runtime is running. -->
+		<RuntimeHostConfigurationOption Include="CSWINRT_LOAD_COMPONENTS_IN_DEFAULT_ALC" Value="true" />
 	</ItemGroup>
 
 
@@ -162,6 +171,30 @@
 	     It is copied to the build output but not included in publish output. -->
 	<Target Name="PublishWinRTHostConfig" AfterTargets="Publish" Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
 		<Copy SourceFiles="$(OutDir)WinRT.Host.runtimeconfig.json" DestinationFolder="$(PublishDir)" Condition="Exists('$(OutDir)WinRT.Host.runtimeconfig.json')" />
+	</Target>
+
+	<!-- Refuse to produce a Windows publish whose normalization-effect host
+	     cannot load: a wrong-architecture WinRT.Host.dll made every track fail
+	     with "This media could not be played". -->
+	<Target Name="VerifyPublishedWinRTHost" AfterTargets="PublishWinRTHostConfig" Condition="'$(TargetFramework)' == 'net10.0-windows10.0.26100.0' And '$(RuntimeIdentifier)' == 'win-x64'">
+		<PropertyGroup>
+			<_FiloExpectedWinRTHost>$(NuGetPackageRoot)microsoft.windows.cswinrt\2.3.1\hosting\x64\native\WinRT.Host.dll</_FiloExpectedWinRTHost>
+		</PropertyGroup>
+
+		<Error Condition="!Exists('$(PublishDir)WinRT.Host.dll')" Text="WinRT.Host.dll is missing from the publish folder; the audio normalization effect (and playback) would fail." />
+		<Error Condition="!Exists('$(PublishDir)WinRT.Host.runtimeconfig.json')" Text="WinRT.Host.runtimeconfig.json is missing from the publish folder; the audio normalization effect (and playback) would fail." />
+
+		<GetFileHash Files="$(PublishDir)WinRT.Host.dll;$(_FiloExpectedWinRTHost)">
+			<Output TaskParameter="Items" ItemName="_FiloWinRTHostHash" />
+		</GetFileHash>
+
+		<PropertyGroup>
+			<_FiloPublishedHostHash>@(_FiloWinRTHostHash->WithMetadataValue('Identity', '$(PublishDir)WinRT.Host.dll')->'%(FileHash)')</_FiloPublishedHostHash>
+			<_FiloExpectedHostHash>@(_FiloWinRTHostHash->WithMetadataValue('Identity', '$(_FiloExpectedWinRTHost)')->'%(FileHash)')</_FiloExpectedHostHash>
+		</PropertyGroup>
+
+		<Error Condition="'$(_FiloPublishedHostHash)' != '$(_FiloExpectedHostHash)'" Text="The published WinRT.Host.dll is not the x64 build. An x64 app cannot load it, so the audio normalization effect fails to activate (0x800700C1) and every track fails to play." />
+		<Message Importance="high" Text="Verified: publish folder contains the x64 WinRT.Host.dll and its runtimeconfig." />
 	</Target>
 
 	<Target Name="CopyX64WinRTHost" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(TargetFramework)' == 'net10.0-windows10.0.26100.0' And '$(RuntimeIdentifier)' == 'win-x64'">

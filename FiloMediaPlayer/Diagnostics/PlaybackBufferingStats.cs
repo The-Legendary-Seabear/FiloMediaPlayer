@@ -319,13 +319,13 @@ public static class PlaybackDiagnosticFlags
     public static bool PlayFromLocalCache => false;
 #endif
 
-    // Experiment C: stream the same URL through Filo's own read-ahead HTTP
-    // stream instead of Windows' built-in HTTP media source.
+    // Comparison: play remote video through Windows' built-in URL source
+    // (the old behaviour) instead of the default read-ahead stream.
 #if DEBUG
-    public static bool PlayViaReadAheadStream { get; } =
-        IsSet("FILO_DIAG_PLAY_VIA_READAHEAD_STREAM");
+    public static bool ForceNativeUrl { get; } =
+        IsSet("FILO_DIAG_FORCE_NATIVE_URL");
 #else
-    public static bool PlayViaReadAheadStream => false;
+    public static bool ForceNativeUrl => false;
 #endif
 
     public static bool IsSet(string name, Func<string, string?>? read = null)

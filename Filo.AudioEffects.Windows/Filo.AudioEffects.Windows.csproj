@@ -15,4 +15,33 @@
     <PackageReference Include="Microsoft.Windows.CsWinRT" Version="2.3.1" />
   </ItemGroup>
 
+  <!--
+    Media Foundation activates this effect through WinRT.Host.dll, a native
+    DLL that must match the app's architecture. CsWinRT picks the host from
+    $(Platform), and treats AnyCPU (the default for `dotnet publish` and many
+    builds) as x86. An x86 host cannot load into the x64 app, activation
+    fails with 0x800700C1, and every audio/video track then fails to play.
+
+    This component only exists for x64 (PlatformTarget above), so always ship
+    the x64 host. Replacing the item here fixes both build and publish output
+    of every project that references this one.
+  -->
+  <Target Name="FiloUseX64WinRTHost" BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <None Remove="$(CsWinRTPath)hosting\$(CsWinRTAuthoring_Platform)\native\WinRT.Host.dll" />
+      <None Remove="$(CsWinRTPath)hosting\$(CsWinRTAuthoring_Platform)\native\en-US\WinRT.Host.dll.mui" />
+
+      <None Include="$(CsWinRTPath)hosting\x64\native\WinRT.Host.dll"
+            TargetPath="WinRT.Host.dll"
+            CopyToOutputDirectory="PreserveNewest" />
+      <None Include="$(CsWinRTPath)hosting\x64\native\en-US\WinRT.Host.dll.mui"
+            Condition="Exists('$(CsWinRTPath)hosting\x64\native\en-US\WinRT.Host.dll.mui')"
+            TargetPath="WinRT.Host.dll.mui"
+            CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
+    <Error Condition="!Exists('$(CsWinRTPath)hosting\x64\native\WinRT.Host.dll')"
+           Text="x64 WinRT.Host.dll not found under '$(CsWinRTPath)hosting'. The normalization effect cannot be activated without it." />
+  </Target>
+
 </Project>

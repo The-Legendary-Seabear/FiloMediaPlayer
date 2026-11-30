@@ -108,6 +108,7 @@
                     <VerticalStackLayout Spacing="2">
 
                         <Label
+                            x:Name="NowPlayingLabel"
                             Text="NOW PLAYING"
                             Style="{StaticResource Caption2}"
                             CharacterSpacing="2" />

@@ -1,20 +1,20 @@
 #if DEBUG
 using System.Diagnostics;
 using CommunityToolkit.Maui.Views;
-using FiloMediaPlayer.Playback;
 
 namespace FiloMediaPlayer.Diagnostics;
 
-// Debug-only, opt-in experiments that play the SAME S3 video through a
-// different delivery path while keeping the same MediaElement, page,
-// normalization effect and diagnostics:
+// Debug-only, opt-in experiment that plays the SAME S3 video from a local
+// copy while keeping the same MediaElement, page, normalization effect and
+// diagnostics:
 //
-//   B  FILO_DIAG_PLAY_FROM_LOCAL_CACHE=1     download fully, play local file
-//   C  FILO_DIAG_PLAY_VIA_READAHEAD_STREAM=1 play through HttpReadAheadStream
+//   FILO_DIAG_PLAY_FROM_LOCAL_CACHE=1   download fully, then play the file
+//
+// (The read-ahead stream that used to be experiment C is now the default
+// on Windows; FILO_DIAG_FORCE_NATIVE_URL=1 restores the old URL path for
+// comparison and is handled by the playback page.)
 //
 // Only video/* items on http(s) URLs are affected; audio is untouched.
-// With neither variable set this class returns null and Filo uses the
-// presigned URL exactly as before.
 internal sealed class DiagnosticSourceExperiment : IDisposable
 {
     // Separate from FiloApiService: no API bearer token is ever sent to S3.
@@ -30,23 +30,19 @@ internal sealed class DiagnosticSourceExperiment : IDisposable
 
     private static int _purgedThisRun;
 
-    // Resources of sources the player has been told to stop using. They are
-    // released once the player has opened something else (or the page goes).
+    // Files of sources the player has been told to stop using. They are
+    // deleted once the player has opened something else (or the page goes).
     private readonly List<Action> _retired = new();
     private Action? _currentCleanup;
 
-    public static bool AnyEnabled =>
-        PlaybackDiagnosticFlags.PlayFromLocalCache ||
-        PlaybackDiagnosticFlags.PlayViaReadAheadStream;
-
-    public HttpReadAheadStream? CurrentStream { get; private set; }
+    public static bool Enabled => PlaybackDiagnosticFlags.PlayFromLocalCache;
 
     public string? CurrentLabel { get; private set; }
 
     private static void Log(string message) =>
         Trace.WriteLine($"[PlaybackDiag {DateTime.Now:HH:mm:ss.fff}] {message}");
 
-    // Returns the experimental source, or null to use the normal URL.
+    // Returns the local-copy source, or null to use the normal path.
     public async Task<MediaSource?> PrepareAsync(
         string? contentType,
         string playbackUrl,
@@ -54,7 +50,7 @@ internal sealed class DiagnosticSourceExperiment : IDisposable
     {
         RetireCurrent();
 
-        if (!AnyEnabled ||
+        if (!Enabled ||
             contentType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) != true ||
             !Uri.TryCreate(playbackUrl, UriKind.Absolute, out var uri) ||
             (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
@@ -64,48 +60,31 @@ internal sealed class DiagnosticSourceExperiment : IDisposable
 
         try
         {
-            if (PlaybackDiagnosticFlags.PlayFromLocalCache)
-            {
-                if (PlaybackDiagnosticFlags.PlayViaReadAheadStream)
-                    Log("both experiments enabled; running B (local cache) only");
+            var cache = new DiagnosticMediaCache(Client, DiagnosticMediaCache.DefaultRoot, Log);
 
-                var cache = new DiagnosticMediaCache(Client, DiagnosticMediaCache.DefaultRoot, Log);
+            if (Interlocked.Exchange(ref _purgedThisRun, 1) == 0)
+                Log($"diagnostic cache: removed {cache.PurgeStaleFiles()} stale file(s)");
 
-                if (Interlocked.Exchange(ref _purgedThisRun, 1) == 0)
-                    Log($"diagnostic cache: removed {cache.PurgeStaleFiles()} stale file(s)");
+            Log("EXPERIMENT B: downloading the complete file before playback");
 
-                Log("EXPERIMENT B: downloading the complete file before playback");
+            var result = await cache.DownloadAsync(uri, contentType, cancellationToken);
+            string path = result.Path;
 
-                var result = await cache.DownloadAsync(uri, contentType, cancellationToken);
-                string path = result.Path;
-
-                _currentCleanup = () => DeleteWithRetry(path);
-                CurrentLabel = "EXPERIMENT B: local cached copy";
-                return MediaSource.FromFile(path);
-            }
-
-            Log("EXPERIMENT C: opening read-ahead HTTP stream");
-
-            var stream = await HttpReadAheadStream.OpenAsync(Client, uri, cancellationToken: cancellationToken);
-
-            Log($"read-ahead stream open: {stream.Length / 1048576.0:F1} MiB");
-
-            CurrentStream = stream;
-            _currentCleanup = stream.Dispose;
-            CurrentLabel = "EXPERIMENT C: read-ahead HTTP stream";
-            return MediaSource.FromStream(stream);
+            _currentCleanup = () => DeleteWithRetry(path);
+            CurrentLabel = "EXPERIMENT B: local cached copy";
+            return MediaSource.FromFile(path);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Exception messages from the HTTP stack can contain the host or
             // URL; remove them before logging.
-            Log($"EXPERIMENT FAILED ({ex.GetType().Name}: {Redact(ex.Message, uri)}); using the direct URL");
-            CurrentLabel = "EXPERIMENT FAILED -> direct URL";
+            Log($"EXPERIMENT FAILED ({ex.GetType().Name}: {Redact(ex.Message, uri)}); using the normal path");
+            CurrentLabel = null;
             return null;
         }
     }
 
-    // The player has opened a different source, so retired ones are unused.
+    // The player has opened a different source, so retired files are unused.
     public void ReleaseRetired()
     {
         foreach (var cleanup in _retired)
@@ -135,7 +114,6 @@ internal sealed class DiagnosticSourceExperiment : IDisposable
             _retired.Add(_currentCleanup);
 
         _currentCleanup = null;
-        CurrentStream = null;
         CurrentLabel = null;
     }
 

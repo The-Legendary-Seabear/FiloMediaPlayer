@@ -73,7 +73,15 @@ public class AutoAdvanceCoordinatorTests
         uiThread.Start();
 
         var coordinator = new AutoAdvanceCoordinator(work.Add);
-        work.Add(() => SimulateLoadAsync(coordinator));
+
+        // The track must be loaded before it can end (as in the app).
+        var loaded = new TaskCompletionSource();
+        work.Add(async () =>
+        {
+            await SimulateLoadAsync(coordinator);
+            loaded.SetResult();
+        });
+        await loaded.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var advancedOn = new TaskCompletionSource<int>();
         int raisedOn = 0;

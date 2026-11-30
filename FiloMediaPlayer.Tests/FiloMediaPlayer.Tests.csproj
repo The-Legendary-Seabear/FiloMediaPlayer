@@ -34,6 +34,8 @@
     <Compile Include="..\FiloMediaPlayer\Diagnostics\DiagnosticMediaCache.cs" Link="Client\DiagnosticMediaCache.cs" />
     <Compile Include="..\FiloMediaPlayer\Playback\HttpReadAheadStream.cs" Link="Client\HttpReadAheadStream.cs" />
     <Compile Include="..\FiloMediaPlayer\Playback\AutoAdvanceCoordinator.cs" Link="Client\AutoAdvanceCoordinator.cs" />
+    <Compile Include="..\FiloMediaPlayer\Playback\RemoteVideoStreamManager.cs" Link="Client\RemoteVideoStreamManager.cs" />
+    <Compile Include="..\FiloMediaPlayer\Playback\PlaybackActivity.cs" Link="Client\PlaybackActivity.cs" />
   </ItemGroup>
 
 </Project>

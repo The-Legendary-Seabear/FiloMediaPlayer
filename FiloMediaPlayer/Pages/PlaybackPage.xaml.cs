@@ -48,6 +48,29 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
         }),
         message => Debug.WriteLine($"Playback: {message}"));
 
+    // Incremented by every track load; a load that finds it changed has
+    // been superseded by a newer one (rapid Next/Previous).
+    private int _loadVersion;
+
+    // Loading/buffering/failure caption state (see PlaybackActivityEvaluator).
+    private bool _awaitingMediaOpen;
+    private bool _playbackFailed;
+    private int _failedSourceGeneration = -1;
+    private bool _activityUpdatesRunning;
+
+#if WINDOWS
+    // Remote video on Windows streams through HttpReadAheadStream; Windows'
+    // built-in URL source stalled on S3 (see RemoteVideoStreamManager).
+    private Playback.RemoteVideoStreamManager _videoStreams = CreateVideoStreams();
+
+    private static Playback.RemoteVideoStreamManager CreateVideoStreams() =>
+        new(log: message => Debug.WriteLine($"Playback: {message}"));
+
+    // Tracks whose stream source Windows could not open: played from the
+    // native URL instead for the rest of this page's life.
+    private readonly HashSet<int> _nativeUrlOnly = new();
+#endif
+
     public enum PlaybackMode
     {
         Normal,
@@ -88,6 +111,7 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
         };
 
         Unloaded += OnPageUnloaded;
+        MediaPlayer.MediaFailed += OnMediaFailed;
 
         BookmarkPanel.AddRequested += (sender, e) => OpenBookmarkEditor();
 
@@ -274,7 +298,12 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
         {
             _playerReleased = false;
             _playbackInitialized = false;
+#if WINDOWS
+            _videoStreams = CreateVideoStreams();
+#endif
         }
+
+        StartActivityUpdates();
 
         // Opening and closing modals can trigger OnAppearing again.
         // Do not reload playback or destroy the bookmark editor.
@@ -348,6 +377,8 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
 
     private async Task<bool> LoadPlaybackMediaCore()
     {
+        int loadVersion = ++_loadVersion;
+
         // Never leave an editor tied to the previous song/video open.
         CloseBookmarkEditor();
         _currentPlaybackMedia = null;
@@ -396,17 +427,20 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
             if (_playerReleased)
                 return false;
 
-            // Default: the presigned URL, exactly as before.
-            MediaSource playbackSource = playbackMedia.PlaybackUrl;
-            string? sourceLabel = null;
+            // A newer load (rapid Next/Previous) started meanwhile. It owns
+            // the playback state now, so report success: a failure would make
+            // the caller roll back state that belongs to the newer load.
+            if (loadVersion != _loadVersion)
+                return true;
 
-#if DEBUG
-            (playbackSource, sourceLabel) =
-                await PrepareDiagnosticSourceAsync(playbackMedia, playbackSource);
+            var selected = await SelectPlaybackSourceAsync(playbackMedia);
 
-            if (_playerReleased)
-                return false;
-#endif
+            if (_playerReleased || loadVersion != _loadVersion)
+            {
+                // Never let an older load replace a newer source.
+                selected.Stream?.Dispose();
+                return !_playerReleased;
+            }
 
             await MainThread.InvokeOnMainThreadAsync(() =>
             {
@@ -435,11 +469,19 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
                     playbackMedia.MediaFileId,
                     playbackMedia.ContentType,
                     playbackMedia.PlaybackUrl,
-                    sourceLabel);
+                    selected.Label);
 #endif
 
-                MediaPlayer.Source = playbackSource;
+                MediaPlayer.Source = selected.Source;
+
+#if WINDOWS
+                // The previous stream (if any) stops downloading now.
+                _videoStreams.Activate(selected.Stream);
+#endif
+
                 _autoAdvance.SourceAssigned();
+                _awaitingMediaOpen = true;
+                _playbackFailed = false;
 
                 //MediaPlayer.Source = MediaSource.FromFile(@"C:\Users\akohn\Downloads\Elden Ring - Putrescent Knight.mov");
             });
@@ -457,6 +499,21 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
             await ShowPlaybackAlertAsync(
                 "Session Expired",
                 "Please log in again.");
+        }
+        catch (OperationCanceledException) when (_playerReleased || loadVersion != _loadVersion)
+        {
+            // Superseded by a newer load, or the page was left: not an error.
+            return !_playerReleased;
+        }
+        catch (Playback.RemoteMediaException ex) when (!ex.IsTransient)
+        {
+            // Access denied / not found: shown as such, never silently
+            // replaced by another playback path.
+            Debug.WriteLine($"Playback: remote media refused ({ex.Kind}, HTTP {ex.StatusCode})");
+
+            await ShowPlaybackAlertAsync(
+                "Playback Error",
+                DescribeRemoteMediaFailure(ex.Kind));
         }
         catch (HttpRequestException)
         {
@@ -482,6 +539,85 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
         }
         return false;
     }
+
+    private readonly record struct SelectedSource(
+        MediaSource Source,
+        Playback.HttpReadAheadStream? Stream,
+        string? Label);
+
+    // Chooses how the player receives this track.
+    // - Windows, remote video: Filo's read-ahead stream (falls back to the
+    //   URL only for non-authorization problems; see RemoteVideoStreamManager).
+    // - Everything else (audio, local files, Android, iOS): the URL, exactly
+    //   as before, played by MediaElement's native player.
+    private async Task<SelectedSource> SelectPlaybackSourceAsync(PlaybackMediaResponse media)
+    {
+        MediaSource urlSource = media.PlaybackUrl;
+
+#if DEBUG
+        if (await PrepareDiagnosticSourceAsync(media, urlSource) is { } experiment)
+        {
+#if WINDOWS
+            _videoStreams.CancelPendingOpen();
+#endif
+            return experiment;
+        }
+#endif
+
+#if WINDOWS
+        if (Playback.RemoteVideoStreamManager.IsCandidate(media.ContentType, media.PlaybackUrl) &&
+            !_nativeUrlOnly.Contains(media.MediaFileId))
+        {
+            int mediaId = media.MediaFileId;
+
+            var opened = await _videoStreams.OpenAsync(
+                new Uri(media.PlaybackUrl),
+                cancellationToken => RefreshPlaybackUrlAsync(mediaId, cancellationToken));
+
+            return opened.Stream is { } stream
+                ? new SelectedSource(MediaSource.FromStream(stream), stream, "read-ahead stream")
+                : new SelectedSource(urlSource, null, $"native URL (read-ahead unavailable: {opened.FallbackReason})");
+        }
+
+        _videoStreams.CancelPendingOpen();
+
+        if (_nativeUrlOnly.Contains(media.MediaFileId))
+            return new SelectedSource(urlSource, null, "native URL (stream could not be opened by the player)");
+#endif
+
+        return new SelectedSource(urlSource, null, null);
+    }
+
+    // Asks the API, with the user's session, for a fresh presigned URL for
+    // the same media (used when S3 rejects an expired one). Returns null if
+    // the API refuses; a session problem is never worked around.
+    private async Task<Uri?> RefreshPlaybackUrlAsync(int mediaId, CancellationToken cancellationToken)
+    {
+        using var response = await _apiService.GetWithRetryAsync(
+            $"api/media/{mediaId}/playback",
+            cancellationToken);
+
+        if (!response.IsSuccessStatusCode)
+            return null;
+
+        var media = await response.Content.ReadFromJsonAsync<PlaybackMediaResponse>(cancellationToken);
+
+        Debug.WriteLine($"Playback: presigned URL refreshed for media {mediaId}");
+
+        return Uri.TryCreate(media?.PlaybackUrl, UriKind.Absolute, out var uri) ? uri : null;
+    }
+
+    private static string DescribeRemoteMediaFailure(Playback.RemoteMediaFailure kind) => kind switch
+    {
+        Playback.RemoteMediaFailure.AccessDenied =>
+            "This video could not be accessed. Open it again from your library, or log in again.",
+        Playback.RemoteMediaFailure.NotFound =>
+            "This video is no longer available.",
+        Playback.RemoteMediaFailure.Network or Playback.RemoteMediaFailure.Timeout =>
+            "The connection was lost while playing this video. Check your connection and try again.",
+        _ =>
+            "This media could not be played."
+    };
 
 
 
@@ -528,6 +664,14 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
             if (_playerReleased)
                 return;
 
+            _awaitingMediaOpen = false;
+            _playbackFailed = false;
+
+#if WINDOWS
+            // The player now reads the new source; replaced streams can go.
+            _videoStreams.ReleaseRetired();
+#endif
+
 #if DEBUG
             // The previous experimental source is no longer being read.
             _sourceExperiment?.ReleaseRetired();
@@ -544,6 +688,133 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
             _isPlaying = true;
             PlayPauseButton.Text = "Pause";
         });
+    }
+
+    // Raised on a platform worker thread. Previously unhandled, which left a
+    // frozen player with no message.
+    private void OnMediaFailed(object? sender, MediaFailedEventArgs e)
+    {
+        if (_playerReleased)
+            return;
+
+        // Which source failed: a failure reported after a newer source was
+        // assigned belongs to the old one and is ignored.
+        int failedGeneration = _autoAdvance.SourceGeneration;
+        string? error = e.ErrorMessage;
+
+        MainThread.BeginInvokeOnMainThread(async () =>
+        {
+            try
+            {
+                await HandleMediaFailedAsync(failedGeneration, error);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Playback: media failure handling failed: {ex}");
+            }
+        });
+    }
+
+    private async Task HandleMediaFailedAsync(int failedGeneration, string? error)
+    {
+        if (_playerReleased ||
+            failedGeneration != _autoAdvance.SourceGeneration ||
+            failedGeneration == _failedSourceGeneration)
+        {
+            return;
+        }
+
+        _failedSourceGeneration = failedGeneration;
+        bool failedWhileOpening = _awaitingMediaOpen;
+        _awaitingMediaOpen = false;
+
+        Debug.WriteLine($"Playback: media failed: {error}");
+
+        string message = "This media could not be played.";
+
+#if WINDOWS
+        var stream = _videoStreams.Current;
+        _videoStreams.ReleaseRetired();
+
+        if (stream != null)
+        {
+            if (stream.FatalError is { } fatal)
+            {
+                message = DescribeRemoteMediaFailure(fatal.Kind);
+            }
+            else if (stream.ConsecutiveFailures > 0)
+            {
+                message = DescribeRemoteMediaFailure(Playback.RemoteMediaFailure.Network);
+            }
+            else if (failedWhileOpening &&
+                     !_autoAdvance.IsLoadInProgress &&
+                     _currentPlaybackMedia is { } media &&
+                     media.MediaFileId == MediaFileId &&
+                     _nativeUrlOnly.Add(media.MediaFileId))
+            {
+                // Windows could not open this video from the stream, with no
+                // network or access problem: play it from the URL instead
+                // (once per track).
+                Debug.WriteLine($"Playback: stream source could not be opened; retrying media {media.MediaFileId} with the native URL");
+                await LoadPlaybackMedia();
+                return;
+            }
+        }
+#endif
+
+        _playbackFailed = true;
+        UpdatePlaybackActivity();
+
+        await ShowPlaybackAlertAsync("Playback Error", message);
+    }
+
+    // Updates the existing "NOW PLAYING" caption with loading, buffering,
+    // reconnecting or failure state. Runs on the UI thread twice a second
+    // while the page is alive.
+    private void StartActivityUpdates()
+    {
+        if (_activityUpdatesRunning)
+            return;
+
+        _activityUpdatesRunning = true;
+
+        Dispatcher.StartTimer(TimeSpan.FromMilliseconds(500), () =>
+        {
+            if (_playerReleased)
+            {
+                _activityUpdatesRunning = false;
+                return false;
+            }
+
+            UpdatePlaybackActivity();
+            return true;
+        });
+    }
+
+    private void UpdatePlaybackActivity()
+    {
+        TimeSpan? streamWait = null;
+        int streamFailures = 0;
+
+#if WINDOWS
+        if (_videoStreams.Current is { } stream)
+        {
+            streamWait = stream.CurrentWait;
+            streamFailures = stream.ConsecutiveFailures;
+        }
+#endif
+
+        var activity = Playback.PlaybackActivityEvaluator.Evaluate(
+            failed: _playbackFailed,
+            loading: _autoAdvance.IsLoadInProgress || _awaitingMediaOpen,
+            nativeBuffering: MediaPlayer.CurrentState == MediaElementState.Buffering,
+            streamWait: streamWait,
+            streamConsecutiveFailures: streamFailures);
+
+        string caption = Playback.PlaybackActivityEvaluator.Caption(activity);
+
+        if (NowPlayingLabel.Text != caption)
+            NowPlayingLabel.Text = caption;
     }
 
     // Raised on a Media Foundation worker thread, never the UI thread. The
@@ -1361,9 +1632,14 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
             Debug.WriteLine($"Playback: handler disconnect failed: {ex.Message}");
         }
 
+#if WINDOWS
+        // After the player is gone: cancel any stream still opening and
+        // dispose every stream (pending HTTP requests are cancelled).
+        _videoStreams.Dispose();
+#endif
+
 #if DEBUG
-        // After the player is gone: stop any diagnostic download and release
-        // the experiment's stream or temporary file.
+        // Stop any diagnostic download and delete its temporary file.
         _experimentCts?.Cancel();
         _sourceExperiment?.Dispose();
         _sourceExperiment = null;
@@ -1374,14 +1650,21 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
     private Diagnostics.DiagnosticSourceExperiment? _sourceExperiment;
     private CancellationTokenSource? _experimentCts;
 
-    // Debug-only, opt-in (see DiagnosticSourceExperiment). Returns the
-    // default source unchanged unless an experiment variable is set.
-    private async Task<(MediaSource Source, string? Label)> PrepareDiagnosticSourceAsync(
+    // Debug-only, opt-in comparisons. Returns null (use the normal path)
+    // unless a diagnostic variable is set:
+    //   FILO_DIAG_FORCE_NATIVE_URL=1        old Windows URL path for remote video
+    //   FILO_DIAG_PLAY_FROM_LOCAL_CACHE=1   full local copy (DiagnosticSourceExperiment)
+    private async Task<SelectedSource?> PrepareDiagnosticSourceAsync(
         PlaybackMediaResponse media,
-        MediaSource defaultSource)
+        MediaSource urlSource)
     {
-        if (!Diagnostics.DiagnosticSourceExperiment.AnyEnabled)
-            return (defaultSource, null);
+        bool remoteVideo = Playback.RemoteVideoStreamManager.IsCandidate(media.ContentType, media.PlaybackUrl);
+
+        if (Diagnostics.PlaybackDiagnosticFlags.ForceNativeUrl && remoteVideo)
+            return new SelectedSource(urlSource, null, "DIAG native URL (FILO_DIAG_FORCE_NATIVE_URL)");
+
+        if (!Diagnostics.DiagnosticSourceExperiment.Enabled)
+            return null;
 
         _sourceExperiment ??= new Diagnostics.DiagnosticSourceExperiment();
 
@@ -1395,12 +1678,15 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
                 media.PlaybackUrl,
                 _experimentCts.Token);
 
-            return (source ?? defaultSource, _sourceExperiment.CurrentLabel);
+            return source is null
+                ? null
+                : new SelectedSource(source, null, _sourceExperiment.CurrentLabel);
         }
         catch (OperationCanceledException)
         {
-            // The page was left during the download; the caller checks.
-            return (defaultSource, null);
+            // Superseded, or the page was left during the download; the
+            // caller checks.
+            return new SelectedSource(urlSource, null, null);
         }
     }
 #endif
@@ -1453,10 +1739,8 @@ private void InspectWindowsPlayer(double gainDb)
     _diagnostics ??= new FiloMediaPlayer.Diagnostics.WindowsPlaybackDiagnostics();
     _diagnostics.Attach(nativePlayer);
 
-#if DEBUG
-    // Experiment C: include read-ahead stream statistics in sample lines.
-    _diagnostics.ExtraSampleInfo ??= () => _sourceExperiment?.CurrentStream?.GetStats().ToString();
-#endif
+    // Include read-ahead stream statistics in diagnostic sample lines.
+    _diagnostics.ExtraSampleInfo ??= () => _videoStreams.Current?.GetStats().ToString();
 
     // Debug-only A/B switch for diagnosing buffering. Normalization stays
     // attached unless FILO_DIAG_DISABLE_NORMALIZATION_EFFECT=1 is set.
