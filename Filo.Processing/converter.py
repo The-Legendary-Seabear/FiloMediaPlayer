@@ -1,3 +1,6 @@
+# Keeps the "X | None" annotations below from being evaluated at import
+# time, so the worker also runs on Python 3.9 (Amazon Linux 2023's python3).
+from __future__ import annotations
 
 import subprocess
 import queue

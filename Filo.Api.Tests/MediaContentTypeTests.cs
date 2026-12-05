@@ -69,6 +69,9 @@ public class MediaContentTypeTests : IDisposable
         {
             var media = await context.MediaFiles.SingleAsync();
             Assert.Equal("audio/mpeg", media.ContentType);
+
+            // Recorded so the worker can verify its download.
+            Assert.Equal(bytes.Length, media.FileSizeBytes);
             mediaId = media.MediaFileId;
 
             media.ThumbnailId = art.ThumbnailId;

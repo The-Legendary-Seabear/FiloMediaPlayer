@@ -510,3 +510,6 @@ env/
 secrets.json
 # Generated deployment artifacts (migration scripts etc.)
 deploy/out/
+
+# Filled-in worker configuration (contains the worker key)
+Filo.Processing/worker.env

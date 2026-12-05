@@ -370,43 +370,94 @@ public class ProcessingJobsController : ControllerBase
             return Unauthorized();
         }
 
+        var staleTimeout = StaleJobTimeout(_configuration);
+        var maxAttempts = MaxJobAttempts(_configuration);
+
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
-        var jobs = await _context.ProcessingJobs
-            .FromSqlRaw("""
-                SELECT *
-                FROM "ProcessingJobs"
-                WHERE "Status" = 'Queued'
-                ORDER BY "CreatedAt" ASC
-                LIMIT 1
-                FOR UPDATE SKIP LOCKED
-                """)
-            .ToListAsync();
-
-        var oldestQueuedJob = jobs.FirstOrDefault();
-
-        //var oldestQueuedJob = await _context.ProcessingJobs.Where(j => j.Status == ProcessingJobStatus.Queued).OrderBy(j => j.CreatedAt).ThenBy(j => j.ProcessingJobId).FirstOrDefaultAsync();
-        if(oldestQueuedJob == null)
+        // Candidates: queued jobs, and jobs whose worker stopped sending
+        // heartbeats (it crashed, was killed, or its machine restarted).
+        // Workers heartbeat every 10 s, so a job that has been silent for
+        // the stale timeout is treated as abandoned. FOR UPDATE SKIP
+        // LOCKED lets concurrent workers each lock a different row, so a
+        // job is never handed to two workers by the same claim round.
+        //
+        // A few abandoned jobs that are out of attempts may be failed on
+        // the way to a claimable one; the loop is bounded.
+        for (int candidate = 0; candidate < 10; candidate++)
         {
-            return NoContent();
+            var now = DateTime.UtcNow;
+            var staleBefore = now - staleTimeout;
+
+            var job = (await _context.ProcessingJobs
+                .FromSqlInterpolated($"""
+                    SELECT *
+                    FROM "ProcessingJobs"
+                    WHERE "Status" = 'Queued'
+                       OR ("Status" = 'Processing'
+                           AND COALESCE("LastHeartbeatAt", "StartedAt", "CreatedAt") < {staleBefore})
+                    ORDER BY "CreatedAt" ASC
+                    LIMIT 1
+                    FOR UPDATE SKIP LOCKED
+                    """)
+                .ToListAsync())
+                .FirstOrDefault();
+
+            if (job == null)
+            {
+                await transaction.CommitAsync();
+                return NoContent();
+            }
+
+            bool abandoned = job.Status == ProcessingJobStatus.Processing;
+
+            if (abandoned && job.AttemptCount >= maxAttempts)
+            {
+                // Stops a job that crashes every worker that runs it (for
+                // example by exhausting memory) from being retried forever.
+                job.Status = ProcessingJobStatus.Failed;
+                job.ErrorMessage =
+                    $"Processing stopped responding {job.AttemptCount} time(s) " +
+                    $"(last worker: {job.WorkerId ?? "unknown"}). " +
+                    "The job was not retried again.";
+                job.CompletedAt = now;
+
+                await _context.SaveChangesAsync();
+                continue;
+            }
+
+            job.Status = ProcessingJobStatus.Processing;
+            job.WorkerId = request.WorkerId;
+            job.StartedAt = now;
+            job.LastHeartbeatAt = now;
+            job.AttemptCount++;
+
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            return Ok(new
+            {
+                job.ProcessingJobId,
+                job.MediaFileId,
+                job.JobType,
+                job.ParametersJson
+            });
         }
 
-        oldestQueuedJob.Status = ProcessingJobStatus.Processing;
-        oldestQueuedJob.WorkerId = request.WorkerId;
-        oldestQueuedJob.StartedAt = DateTime.UtcNow;
-        oldestQueuedJob.LastHeartbeatAt = DateTime.UtcNow;
-
-        await _context.SaveChangesAsync();
+        // Only abandoned, exhausted jobs were found this round; their
+        // failures are saved, and the next poll continues the queue.
         await transaction.CommitAsync();
-
-        return Ok(new
-        {
-            oldestQueuedJob.ProcessingJobId,
-            oldestQueuedJob.MediaFileId,
-            oldestQueuedJob.JobType,
-            oldestQueuedJob.ParametersJson
-        });
+        return NoContent();
     }
+
+    // A job whose worker has sent no heartbeat for this long is reclaimed.
+    // Workers send one every 10 seconds.
+    internal static TimeSpan StaleJobTimeout(IConfiguration configuration) =>
+        TimeSpan.FromMinutes(Math.Max(1, configuration.GetValue<double?>("ProcessingWorker:StaleJobMinutes") ?? 5));
+
+    // How many times a job may be claimed before an abandoned run fails it.
+    internal static int MaxJobAttempts(IConfiguration configuration) =>
+        Math.Max(1, configuration.GetValue<int?>("ProcessingWorker:MaxAttempts") ?? 3);
 
     [HttpPost("{id}/heartbeat")]
     [AllowAnonymous]

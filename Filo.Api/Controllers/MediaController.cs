@@ -87,6 +87,11 @@ namespace Filo.Api.Controllers
             media.S3ObjectKey = awsPath;
             media.ContentType = contentType;
 
+            // The processing worker checks downloaded sources against this
+            // size; it was never recorded (always 0), which silently turned
+            // that integrity check off for every uploaded file.
+            media.FileSizeBytes = file.Length;
+
             _context.MediaFiles.Add(media);
             await _context.SaveChangesAsync();
 
