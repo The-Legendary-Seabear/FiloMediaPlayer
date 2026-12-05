@@ -1,4 +1,4 @@
-namespace FiloMediaPlayer.Pages;
+﻿namespace FiloMediaPlayer.Pages;
 
 public partial class HomePage : ContentPage
 {
@@ -25,6 +25,12 @@ public partial class HomePage : ContentPage
 	private async void OnCreateThumbnailButton(object sender, EventArgs e)
 	{
         await Shell.Current.GoToAsync("UploadThumbnailPage");
+    }
+
+    // All Thumbnails: where thumbnails are renamed and deleted.
+    private async void OnShowThumbnailsButton(object sender, EventArgs e)
+    {
+        await Shell.Current.GoToAsync(nameof(ShowThumbnailsPage));
     }
 
 

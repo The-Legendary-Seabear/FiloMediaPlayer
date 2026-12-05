@@ -16,6 +16,11 @@ public partial class EditPlaylistPage : ContentPage, IQueryAttributable
     private bool _thumbnailsLoaded;
     private bool _isLoading;
     private bool _isSaving;
+    private bool _isDeleting;
+
+    // The saved name, so the delete dialog names the playlist as stored
+    // rather than an unsaved edit.
+    private string _playlistName = string.Empty;
 
     public EditPlaylistPage(FiloApiService apiService)
 	{
@@ -81,6 +86,7 @@ public partial class EditPlaylistPage : ContentPage, IQueryAttributable
                 }
 
                 PlaylistNameEntry.Text = playlist.Name;
+                _playlistName = playlist.Name;
                 ThumbnailPicker.SelectedThumbnailId = playlist.ThumbnailId;
                 return true;
             }
@@ -140,10 +146,8 @@ public partial class EditPlaylistPage : ContentPage, IQueryAttributable
 
     public async void OnSaveChangesClicked(object sender, EventArgs e)
     {
-        if (_isSaving)
+        if (_isSaving || _isDeleting)
             return;
-
-        await DisplayAlertAsync("Debug","Save button clicked!","OK");
 
         // Saving before the playlist loaded would overwrite it with blanks.
         if (!_playlistLoaded)
@@ -206,6 +210,48 @@ public partial class EditPlaylistPage : ContentPage, IQueryAttributable
         SelectedThumbnailName.Text = "No thumbnail selected";
     }
     */
+
+    // Deletes only the playlist and its track list; its media files and
+    // artwork stay in the library.
+    private async void OnDeletePlaylistClicked(object sender, EventArgs e)
+    {
+        if (_isSaving || _isDeleting)
+            return;
+
+        if (!_playlistLoaded)
+        {
+            await DisplayAlertAsync(
+                "Not Loaded",
+                "The playlist hasn't loaded yet, so it can't be deleted. Go back and open it again.",
+                "Close");
+            return;
+        }
+
+        _isDeleting = true;
+        DeleteButton.IsEnabled = false;
+        SaveButton.IsEnabled = false;
+
+        try
+        {
+            bool deleted = await DeletionPrompt.ConfirmAndDeleteAsync(
+                this,
+                _apiService,
+                $"api/playlists/{PlaylistId}",
+                "playlist",
+                _playlistName,
+                "Its media files and artwork will stay in your library.");
+
+            // The playlist list reloads when it reappears.
+            if (deleted)
+                await Shell.Current.GoToAsync("..");
+        }
+        finally
+        {
+            _isDeleting = false;
+            DeleteButton.IsEnabled = true;
+            SaveButton.IsEnabled = true;
+        }
+    }
 
     private async void OnManageMediaClicked(object sender, EventArgs e)
     {

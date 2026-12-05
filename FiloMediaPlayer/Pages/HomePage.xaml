@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8" ?>
+﻿<?xml version="1.0" encoding="utf-8" ?>
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
              x:Class="FiloMediaPlayer.Pages.HomePage"
@@ -54,7 +54,7 @@
                        Style="{StaticResource Filo.SectionTitle}" />
 
                 <Grid ColumnDefinitions="*,*"
-                      RowDefinitions="Auto,Auto"
+                      RowDefinitions="Auto,Auto,Auto"
                       ColumnSpacing="12"
                       RowSpacing="12">
 
@@ -93,6 +93,15 @@
                             Padding="16,20"
                             HeightRequest="112"
                             Clicked="OnShowPlaylistButton" />
+
+                    <Button Grid.Row="2" Grid.Column="0"
+                            Text="All thumbnails"
+                            ImageSource="{StaticResource Filo.Icon.ImageAccent}"
+                            ContentLayout="Top,10"
+                            Style="{StaticResource Filo.Button.Secondary}"
+                            Padding="16,20"
+                            HeightRequest="112"
+                            Clicked="OnShowThumbnailsButton" />
                 </Grid>
             </VerticalStackLayout>
 
@@ -100,9 +109,15 @@
             <!-- Media processing tools -->
             <VerticalStackLayout Spacing="12">
 
-                <Label
-        Text="Media Tools"
-        Style="{StaticResource Filo.SectionTitle}" />
+                <VerticalStackLayout Spacing="2">
+                    <Label
+                        Text="Media Tools"
+                        Style="{StaticResource Filo.SectionTitle}" />
+
+                    <Label
+                        Text="Grafting joins several audio or video files into one new file. To convert a file to another format, open it from a playlist and choose Edit."
+                        Style="{StaticResource Caption1}" />
+                </VerticalStackLayout>
 
                 <Button
         Text="Media Grafting"

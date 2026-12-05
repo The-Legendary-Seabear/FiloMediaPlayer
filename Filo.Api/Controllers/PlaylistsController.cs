@@ -313,6 +313,39 @@ namespace Filo.Api.Controllers
             return NoContent();
         }
 
+        // Deletes the playlist and its track list only. The media files and
+        // the thumbnail it uses are independent and are left untouched.
+        [HttpDelete("{playlistId}")]
+        public async Task<IActionResult> DeletePlaylist(int playlistId)
+        {
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out int userId))
+            {
+                return Unauthorized();
+            }
+
+            if (playlistId <= 0)
+            {
+                return BadRequest("Invalid playlist id.");
+            }
+
+            // Another user's playlist is reported as missing, as elsewhere.
+            var playlist = await _context.Playlists.FirstOrDefaultAsync(p => p.PlaylistId == playlistId && p.UserId == userId);
+            if (playlist == null)
+            {
+                return NotFound();
+            }
+
+            // Removed explicitly rather than relying on the database cascade.
+            var playlistMedia = await _context.PlaylistMedia.Where(pm => pm.PlaylistId == playlistId).ToListAsync();
+            _context.PlaylistMedia.RemoveRange(playlistMedia);
+            _context.Playlists.Remove(playlist);
+
+            // One SaveChanges is one transaction: all or nothing.
+            await _context.SaveChangesAsync();
+
+            return NoContent();
+        }
+
 
 
 

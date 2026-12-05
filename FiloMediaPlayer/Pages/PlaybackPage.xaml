@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8" ?>
+﻿<?xml version="1.0" encoding="utf-8" ?>
 
 <ContentPage
     xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
@@ -285,6 +285,7 @@
                                 <Picker
                                     x:Name="PlaybackModePicker"
                                     WidthRequest="168"
+                                    ToolTipProperties.Text="Normal: playlist order, then repeats from the top.&#10;Shuffle All: every track once in a random order, then reshuffles.&#10;Random No Repeat: random track, never the one that just played.&#10;True Random: any track at random, repeats possible."
                                     SelectedIndexChanged="OnPlaybackModeChanged">
 
                                     <Picker.Items>
@@ -303,22 +304,58 @@
                     </Grid>
 
 
-                    <HorizontalStackLayout
-    Spacing="10"
-    HorizontalOptions="Start"
-    VerticalOptions="Center">
+                    <!-- Settings row: normalization (left) and an
+                         explanation of the selected playback mode (right,
+                         under the mode picker). -->
+                    <Grid
+                        ColumnDefinitions="*,*"
+                        ColumnSpacing="16">
+
+                        <VerticalStackLayout
+                            Grid.Column="0"
+                            Spacing="2"
+                            HorizontalOptions="Start"
+                            VerticalOptions="Start">
+
+                            <HorizontalStackLayout
+                                Spacing="10"
+                                HorizontalOptions="Start"
+                                VerticalOptions="Center">
+
+                                <Label
+                                    Text="Audio Normalization"
+                                    VerticalOptions="Center" />
+
+                                <Switch
+                                    x:Name="NormalizationSwitch"
+                                    IsToggled="True"
+                                    VerticalOptions="Center"
+                                    Toggled="OnNormalizationToggled" />
+
+                            </HorizontalStackLayout>
+
+                            <!-- Matches the implementation: a per-track gain
+                                 from the server's loudness analysis (target
+                                 -16 LUFS, capped to avoid clipping); tracks
+                                 without analysis get 0 dB. -->
+                            <Label
+                                Text="Evens out volume so tracks play at a similar loudness. Tracks that haven't been analyzed play at their original volume."
+                                Style="{StaticResource Caption1}"
+                                MaximumWidthRequest="360"
+                                LineBreakMode="WordWrap" />
+
+                        </VerticalStackLayout>
 
                         <Label
-        Text="Audio Normalization"
-        VerticalOptions="Center" />
+                            x:Name="PlaybackModeDescription"
+                            Grid.Column="1"
+                            Style="{StaticResource Caption1}"
+                            HorizontalOptions="End"
+                            HorizontalTextAlignment="End"
+                            MaximumWidthRequest="320"
+                            LineBreakMode="WordWrap" />
 
-                        <Switch
-        x:Name="NormalizationSwitch"
-        IsToggled="True"
-        VerticalOptions="Center"
-        Toggled="OnNormalizationToggled" />
-
-                    </HorizontalStackLayout>
+                    </Grid>
 
 
                 </VerticalStackLayout>

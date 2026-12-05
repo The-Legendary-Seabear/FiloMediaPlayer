@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8" ?>
+﻿<?xml version="1.0" encoding="utf-8" ?>
 
 <ContentPage
     xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
@@ -9,7 +9,7 @@
 
     <!-- Contract preserved: PlaylistNameEntry (.Text read/written in code),
          ThumbnailPicker (SelectedThumbnailId / Thumbnails set in code),
-         OnManageMediaClicked, OnSaveChangesClicked. -->
+         OnManageMediaClicked, OnSaveChangesClicked, OnDeletePlaylistClicked. -->
 
     <Grid RowDefinitions="*,Auto">
 
@@ -75,10 +75,22 @@
             <Grid RowDefinitions="Auto,Auto">
                 <BoxView Grid.Row="0" Style="{StaticResource Filo.Divider}" />
 
+                <!-- Destructive action on the far left, away from Save. -->
                 <Grid Grid.Row="1"
+                      ColumnDefinitions="Auto,*,Auto"
+                      ColumnSpacing="16"
                       Padding="{StaticResource Filo.Page.Padding}"
                       MaximumWidthRequest="{StaticResource Filo.Content.MaxWidth}">
-                    <Button Text="Save changes"
+                    <Button x:Name="DeleteButton"
+                            Grid.Column="0"
+                            Text="Delete playlist"
+                            Style="{StaticResource Filo.Button.Danger}"
+                            HorizontalOptions="Start"
+                            Clicked="OnDeletePlaylistClicked" />
+
+                    <Button x:Name="SaveButton"
+                            Grid.Column="2"
+                            Text="Save changes"
                             Style="{StaticResource Filo.Button.Primary}"
                             HorizontalOptions="End"
                             Clicked="OnSaveChangesClicked" />

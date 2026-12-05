@@ -1,0 +1,103 @@
+﻿<?xml version="1.0" encoding="utf-8" ?>
+
+<!-- Thumbnail editor: rename or delete one thumbnail. The name is the only
+     editable property; media/playlist associations are not managed here.
+
+     Route: "EditThumbnailPage", query parameter "ThumbnailId" (int).
+     Opened from the All Thumbnails page (ShowThumbnailsPage), which
+     reloads its list in OnAppearing when this editor closes. -->
+
+<ContentPage
+    xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+    x:Class="FiloMediaPlayer.Pages.EditThumbnailPage"
+    Title="Edit Thumbnail">
+
+    <Grid RowDefinitions="*,Auto">
+
+        <ScrollView Grid.Row="0">
+            <VerticalStackLayout Padding="{StaticResource Filo.Page.Padding}"
+                                 Spacing="20"
+                                 MaximumWidthRequest="{StaticResource Filo.Content.MaxWidth}">
+
+                <VerticalStackLayout Spacing="4">
+                    <Label Text="Edit thumbnail"
+                           Style="{StaticResource Filo.PageTitle}" />
+                    <Label Text="Rename this artwork, or delete it."
+                           Style="{StaticResource Caption1}" />
+                </VerticalStackLayout>
+
+                <!-- Preview -->
+                <Border Style="{StaticResource Filo.Card}">
+                    <Border Style="{StaticResource Filo.ThumbFrame}"
+                            WidthRequest="220"
+                            HeightRequest="220"
+                            HorizontalOptions="Center">
+                        <Grid>
+                            <Image Source="{StaticResource Filo.Icon.ImagePlaceholder}"
+                                   HorizontalOptions="Center"
+                                   VerticalOptions="Center" />
+
+                            <!-- AspectFit so the whole image is visible; the
+                                 frame's gradient fills the letterbox gaps. -->
+                            <Image x:Name="ThumbnailPreview"
+                                   Aspect="AspectFit"
+                                   Margin="6"
+                                   HorizontalOptions="Fill"
+                                   VerticalOptions="Fill" />
+                        </Grid>
+                    </Border>
+                </Border>
+
+                <!-- Details -->
+                <Border Style="{StaticResource Filo.Card}">
+                    <VerticalStackLayout Spacing="8">
+                        <Label Text="Thumbnail name"
+                               Style="{StaticResource Filo.FieldLabel}" />
+
+                        <Border Style="{StaticResource Filo.InputShell}">
+                            <Entry x:Name="ThumbnailNameEntry"
+                                   Placeholder="Enter thumbnail name"
+                                   MaxLength="255" />
+                        </Border>
+                    </VerticalStackLayout>
+                </Border>
+
+            </VerticalStackLayout>
+        </ScrollView>
+
+        <!-- Sticky save bar -->
+        <Border Grid.Row="1"
+                BackgroundColor="{StaticResource Filo.Surface.Base}"
+                Stroke="{StaticResource Filo.Brush.Stroke}"
+                StrokeThickness="0"
+                StrokeShape="Rectangle"
+                Padding="0">
+            <Grid RowDefinitions="Auto,Auto">
+                <BoxView Grid.Row="0" Style="{StaticResource Filo.Divider}" />
+
+                <!-- Destructive action on the far left, away from Save. -->
+                <Grid Grid.Row="1"
+                      ColumnDefinitions="Auto,*,Auto"
+                      ColumnSpacing="16"
+                      Padding="{StaticResource Filo.Page.Padding}"
+                      MaximumWidthRequest="{StaticResource Filo.Content.MaxWidth}">
+                    <Button x:Name="DeleteButton"
+                            Grid.Column="0"
+                            Text="Delete thumbnail"
+                            Style="{StaticResource Filo.Button.Danger}"
+                            HorizontalOptions="Start"
+                            Clicked="OnDeleteThumbnailClicked" />
+
+                    <Button x:Name="SaveButton"
+                            Grid.Column="2"
+                            Text="Save changes"
+                            Style="{StaticResource Filo.Button.Primary}"
+                            HorizontalOptions="End"
+                            Clicked="OnSaveChangesClicked" />
+                </Grid>
+            </Grid>
+        </Border>
+
+    </Grid>
+</ContentPage>

@@ -207,6 +207,47 @@ namespace Filo.Api.Migrations
                     b.ToTable("MediaFiles");
                 });
 
+            modelBuilder.Entity("Filo.Api.Models.PendingStorageDeletion", b =>
+                {
+                    b.Property<int>("PendingStorageDeletionId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("PendingStorageDeletionId"));
+
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LastAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<int>("OwnerUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("S3ObjectKey")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.HasKey("PendingStorageDeletionId");
+
+                    b.HasIndex("LastAttemptAt");
+
+                    b.ToTable("PendingStorageDeletions");
+                });
+
             modelBuilder.Entity("Filo.Api.Models.Playlist", b =>
                 {
                     b.Property<int>("PlaylistId")

@@ -21,6 +21,7 @@ namespace Filo.Api.Data
         public DbSet<PlaylistMedia> PlaylistMedia { get; set; }
         public DbSet<ProcessingJob> ProcessingJobs { get; set; }
         public DbSet<MediaBookmark> MediaBookmarks { get; set; }
+        public DbSet<PendingStorageDeletion> PendingStorageDeletions { get; set; }
 
         protected override void OnModelCreating(ModelBuilder builder)
         {
@@ -203,6 +204,30 @@ namespace Filo.Api.Data
                     .WithMany()
                     .HasForeignKey(p => p.ThumbnailId)
                     .OnDelete(DeleteBehavior.SetNull);
+            });
+
+            // -------------------------
+            // PendingStorageDeletion
+            // -------------------------
+
+            // No foreign keys: the row must outlive the record (and even the
+            // user) it was created for, until S3 confirms the deletion.
+            builder.Entity<PendingStorageDeletion>(entity =>
+            {
+                entity.HasKey(d => d.PendingStorageDeletionId);
+
+                entity.Property(d => d.S3ObjectKey)
+                    .HasMaxLength(1024)
+                    .IsRequired();
+
+                entity.Property(d => d.Reason)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(d => d.LastError)
+                    .HasMaxLength(2000);
+
+                entity.HasIndex(d => d.LastAttemptAt);
             });
 
             // -------------------------

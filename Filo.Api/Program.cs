@@ -70,6 +70,10 @@ builder.Services.AddDefaultAWSOptions(
 
 builder.Services.AddAWSService<IAmazonS3>();
 
+// Deletes S3 objects of deleted records, retrying failed deletions.
+builder.Services.AddScoped<StorageCleanupService>();
+builder.Services.AddHostedService<StorageCleanupWorker>();
+
 builder.Services.AddDbContext<FiloDbContext>(options =>
     options.UseNpgsql(
         builder.Configuration.GetConnectionString("DefaultConnection")));

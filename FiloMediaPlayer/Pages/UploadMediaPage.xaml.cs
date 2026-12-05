@@ -1,4 +1,5 @@
-using Microsoft.Maui.Storage;
+﻿using Microsoft.Maui.Storage;
+using System.Net.Http.Headers;
 
 namespace FiloMediaPlayer.Pages;
 
@@ -8,6 +9,10 @@ public partial class UploadMediaPage : ContentPage
     private readonly FiloApiService _apiService;
 	private string defaultFileNamePlaceHolder = "No File Selected";
     private bool _isUploading;
+
+    // The title last filled in from a file name. While the title field still
+    // holds it, picking another file replaces it; a typed title is kept.
+    private string? _suggestedTitle;
 
     public UploadMediaPage(FiloApiService apiService)
 	{
@@ -29,6 +34,15 @@ public partial class UploadMediaPage : ContentPage
 
 		_selectedFile = filePicked;
 		SelectedMediaName.Text = _selectedFile.FileName;
+
+        var title = MediaTitleSuggestion.Apply(
+            UserUploadedMediaName.Text, _suggestedTitle, _selectedFile.FileName);
+
+        if (title != UserUploadedMediaName.Text)
+        {
+            UserUploadedMediaName.Text = title;
+            _suggestedTitle = title;
+        }
 
 
     }
@@ -65,7 +79,15 @@ public partial class UploadMediaPage : ContentPage
                 async () =>
                 {
                     var form = new MultipartFormDataContent();
-                    form.Add(new StreamContent(await file.OpenReadAsync()), "file", file.FileName);
+                    var fileContent = new StreamContent(await file.OpenReadAsync());
+
+                    // Without a part Content-Type the API stored the media
+                    // with an empty type, which hid its artwork during
+                    // playback. The API also infers it from the extension.
+                    if (MediaTypeHeaderValue.TryParse(file.ContentType, out var mediaType))
+                        fileContent.Headers.ContentType = mediaType;
+
+                    form.Add(fileContent, "file", file.FileName);
                     form.Add(new StringContent(name), "name");
                     return form;
                 });
@@ -80,6 +102,7 @@ public partial class UploadMediaPage : ContentPage
             await DisplayAlertAsync("Media Upload", "Finished uploading media", "Close");
             _selectedFile = null;
             UserUploadedMediaName.Text = string.Empty;
+            _suggestedTitle = null;
             SelectedMediaName.Text = defaultFileNamePlaceHolder;
         }
         catch (Exception ex)

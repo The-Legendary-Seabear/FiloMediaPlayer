@@ -1,4 +1,4 @@
-
+﻿
 
 using FiloMediaPlayer.DTOs;
 using System.Net.Http.Json;
@@ -104,7 +104,13 @@ public partial class LoginPage : ContentPage
             _userSession.Username = currentUser.Username;
             _userSession.Email = currentUser.Email;
 
-            await Shell.Current.GoToAsync("HomePage");
+            // Don't leave the password on the login page for the next
+            // visit (logout or an expired session).
+            PasswordEntry.Text = string.Empty;
+
+            // Home is its own Shell section, so it has no back arrow to
+            // this page and the sidebar switches to the signed-in items.
+            await Shell.Current.GoToAsync(AppShell.HomeRoute);
         }
         catch (UnauthorizedAccessException)
         {

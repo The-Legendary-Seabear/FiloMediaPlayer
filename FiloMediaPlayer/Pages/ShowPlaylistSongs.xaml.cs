@@ -29,6 +29,11 @@ public partial class ShowPlaylistSongs : ContentPage, IQueryAttributable
     {
         InitializeComponent();
         _apiService = apiService;
+
+        // Show the sort order actually in use instead of a blank picker.
+        // The items are listed in PlaylistSortMode order. Nothing is
+        // loaded yet, so the change handler only sorts an empty list.
+        SortModePicker.SelectedIndex = (int)_currentSortMode;
     }
 
     private bool _isLoadingSongs;

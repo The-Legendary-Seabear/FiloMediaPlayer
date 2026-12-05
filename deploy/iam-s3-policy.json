@@ -11,6 +11,15 @@
       "Resource": "arn:aws:s3:::REPLACE_WITH_BUCKET_NAME/users/*"
     },
     {
+      "Sid": "FiloMediaDeletes",
+      "Effect": "Allow",
+      "Action": "s3:DeleteObject",
+      "Resource": [
+        "arn:aws:s3:::REPLACE_WITH_BUCKET_NAME/users/*",
+        "arn:aws:s3:::REPLACE_WITH_BUCKET_NAME/processed/*"
+      ]
+    },
+    {
       "Sid": "FiloMediaBucketLookups",
       "Effect": "Allow",
       "Action": "s3:ListBucket",

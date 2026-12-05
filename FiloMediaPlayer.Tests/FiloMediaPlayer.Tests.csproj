@@ -36,6 +36,7 @@
     <Compile Include="..\FiloMediaPlayer\Playback\AutoAdvanceCoordinator.cs" Link="Client\AutoAdvanceCoordinator.cs" />
     <Compile Include="..\FiloMediaPlayer\Playback\RemoteVideoStreamManager.cs" Link="Client\RemoteVideoStreamManager.cs" />
     <Compile Include="..\FiloMediaPlayer\Playback\PlaybackActivity.cs" Link="Client\PlaybackActivity.cs" />
+    <Compile Include="..\FiloMediaPlayer\Utilities\MediaTitleSuggestion.cs" Link="Client\MediaTitleSuggestion.cs" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             x:Class="FiloMediaPlayer.Pages.ShowThumbnailsPage"
+             Title="Thumbnails">
+
+    <!-- All Thumbnails: the entry point for renaming and deleting thumbnails.
+         Laid out like ShowPlaylistsPage. Editing happens in
+         EditThumbnailPage; this page only lists, searches and opens it,
+         and reloads in OnAppearing when the editor closes.
+
+         OnThumbnailTapped is on the Label (sender is Label), as on the
+         playlists page; the Edit button does the same thing. -->
+
+    <Grid RowDefinitions="Auto,Auto,*"
+          Padding="{StaticResource Filo.Page.Padding}"
+          RowSpacing="16"
+          MaximumWidthRequest="{StaticResource Filo.Content.MaxWidth}">
+
+        <VerticalStackLayout Grid.Row="0" Spacing="4">
+            <Label Text="Thumbnails"
+                   Style="{StaticResource Filo.PageTitle}" />
+            <Label Text="Tap a thumbnail to rename or delete it."
+                   Style="{StaticResource Caption1}" />
+        </VerticalStackLayout>
+
+        <Border Grid.Row="1" Style="{StaticResource Filo.InputShell}">
+            <SearchBar x:Name="SearchThumbnails"
+                       Placeholder="Search thumbnails..."
+                       TextChanged="OnSearchThumbnailsTextChanged" />
+        </Border>
+
+        <CollectionView x:Name="ThumbnailUiCollection"
+                        Grid.Row="2"
+                        HorizontalOptions="Fill"
+                        VerticalOptions="Fill">
+
+            <CollectionView.ItemsLayout>
+                <LinearItemsLayout Orientation="Vertical" ItemSpacing="8" />
+            </CollectionView.ItemsLayout>
+
+            <CollectionView.EmptyView>
+                <Label x:Name="EmptyStateLabel"
+                       Text="No thumbnails yet.&#10;Upload one from the home screen to get started."
+                       Style="{StaticResource Filo.EmptyState}" />
+            </CollectionView.EmptyView>
+
+            <CollectionView.ItemTemplate>
+                <DataTemplate>
+
+                    <Border Style="{StaticResource Filo.ListRow}">
+                        <Grid ColumnDefinitions="Auto,*,Auto"
+                              ColumnSpacing="14">
+
+                            <Border Grid.Column="0"
+                                    Style="{StaticResource Filo.ThumbFrame}"
+                                    WidthRequest="{StaticResource Filo.Thumb.Row}"
+                                    HeightRequest="{StaticResource Filo.Thumb.Row}">
+
+                                <Grid>
+                                    <Image Source="{StaticResource Filo.Icon.ImagePlaceholder}"
+                                           HorizontalOptions="Center"
+                                           VerticalOptions="Center" />
+
+                                    <Image Source="{Binding ImageUrl}"
+                                           Aspect="AspectFill"
+                                           HorizontalOptions="Fill"
+                                           VerticalOptions="Fill" />
+                                </Grid>
+                            </Border>
+
+                            <Label Grid.Column="1"
+                                   Text="{Binding Name}"
+                                   Style="{StaticResource Filo.ItemTitle}"
+                                   HorizontalOptions="Fill"
+                                   VerticalOptions="Fill"
+                                   VerticalTextAlignment="Center">
+                                <Label.GestureRecognizers>
+                                    <TapGestureRecognizer Tapped="OnThumbnailTapped" />
+                                </Label.GestureRecognizers>
+                            </Label>
+
+                            <Button Grid.Column="2"
+                                    Text="Edit"
+                                    Style="{StaticResource Filo.Button.Ghost}"
+                                    VerticalOptions="Center"
+                                    Clicked="OnEditThumbnailClicked" />
+                        </Grid>
+                    </Border>
+
+                </DataTemplate>
+            </CollectionView.ItemTemplate>
+        </CollectionView>
+    </Grid>
+</ContentPage>

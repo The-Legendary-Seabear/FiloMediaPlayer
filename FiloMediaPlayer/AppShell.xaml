@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="UTF-8" ?>
+﻿<?xml version="1.0" encoding="UTF-8" ?>
 
 <Shell
     x:Class="FiloMediaPlayer.AppShell"
@@ -35,9 +35,27 @@
         </Grid>
     </Shell.FlyoutHeader>
 
+    <!-- Signed out: only Login exists, and the flyout is disabled.
+         Signed in: Home and Log out replace it. AppShell.xaml.cs switches
+         these whenever navigation moves between the two sections, so
+         the sidebar always matches the page the user is on. -->
     <ShellContent
+        x:Name="LoginItem"
         Title="Login"
         ContentTemplate="{DataTemplate pages:LoginPage}"
         Route="login" />
+
+    <ShellContent
+        x:Name="HomeItem"
+        Title="Home"
+        ContentTemplate="{DataTemplate pages:HomePage}"
+        Route="home"
+        FlyoutItemIsVisible="False" />
+
+    <MenuItem
+        x:Name="LogoutMenuItem"
+        Text="Log out"
+        Shell.FlyoutItemIsVisible="False"
+        Clicked="OnLogoutClicked" />
 
 </Shell>

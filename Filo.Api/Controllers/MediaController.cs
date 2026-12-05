@@ -2,11 +2,13 @@
 using Amazon.S3.Model;
 using Filo.Api.Data;
 using Filo.Api.DTOs;
+using Filo.Api.Infrastructure;
 using Filo.Api.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Claims;
+using System.Text.Json;
 using static Microsoft.EntityFrameworkCore.DbLoggerCategory;
 
 namespace Filo.Api.Controllers
@@ -19,12 +21,18 @@ namespace Filo.Api.Controllers
         private readonly IAmazonS3 _cloudStorage;
         private readonly IConfiguration _configuration;
         private readonly FiloDbContext _context;
+        private readonly StorageCleanupService _storageCleanup;
 
-        public MediaController(IAmazonS3 cloudStorage, IConfiguration configuration, FiloDbContext context)
+        // A processing job whose worker has not reported for this long is
+        // treated as dead and no longer blocks deleting its media.
+        internal static readonly TimeSpan ActiveJobHeartbeatWindow = TimeSpan.FromMinutes(2);
+
+        public MediaController(IAmazonS3 cloudStorage, IConfiguration configuration, FiloDbContext context, StorageCleanupService storageCleanup)
         {
             _cloudStorage = cloudStorage;
             _configuration = configuration;
             _context = context;
+            _storageCleanup = storageCleanup;
 
         }
 
@@ -68,12 +76,9 @@ namespace Filo.Api.Controllers
                 return BadRequest();
             }
 
-            var contentType = file.ContentType;
-
-            if (fileExtension.Equals(".mov", StringComparison.OrdinalIgnoreCase))
-            {
-                contentType = "video/quicktime";
-            }
+            // Decided by the extension when known (this also covers the old
+            // .mov special case), since clients may send no part type.
+            var contentType = MediaContentTypes.Resolve(file.ContentType, file.FileName);
 
             MediaFile media = new MediaFile();
             media.Title = name;
@@ -331,6 +336,141 @@ namespace Filo.Api.Controllers
             }
 
             return Ok(results);
+        }
+
+        // Deletes the media record, its playlist entries and bookmarks, and its
+        // S3 object. The thumbnail it uses and the playlists containing it are
+        // independent and are left untouched. Converted copies are separate
+        // media records and are kept too.
+        [HttpDelete("{mediaFileId}")]
+        public async Task<IActionResult> DeleteMedia(int mediaFileId)
+        {
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out int userId))
+            {
+                return Unauthorized();
+            }
+
+            if (mediaFileId <= 0)
+            {
+                return BadRequest("Invalid media id.");
+            }
+
+            // Another user's media is reported as missing, as elsewhere.
+            var media = await _context.MediaFiles.FirstOrDefaultAsync(m => m.MediaFileId == mediaFileId && m.UserId == userId);
+            if (media == null)
+            {
+                return NotFound();
+            }
+
+            var unfinishedJobs = await _context.ProcessingJobs
+                .Where(j => j.OwnerUserId == userId &&
+                    (j.Status == ProcessingJobStatus.Queued || j.Status == ProcessingJobStatus.Processing))
+                .ToListAsync();
+
+            var jobsUsingMedia = unfinishedJobs.Where(j => JobUsesMedia(j, mediaFileId)).ToList();
+            var heartbeatCutoff = DateTime.UtcNow - ActiveJobHeartbeatWindow;
+
+            // A worker is reading this file right now.
+            if (jobsUsingMedia.Any(j => j.Status == ProcessingJobStatus.Processing &&
+                (j.LastHeartbeatAt ?? j.StartedAt ?? j.CreatedAt) >= heartbeatCutoff))
+            {
+                return Conflict("This media is being processed. Wait for the conversion to finish, then try again.");
+            }
+
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+
+            // Jobs that have not started yet would fail without their source.
+            // Only still-queued jobs are canceled, so a job a worker claims at
+            // this moment is not overwritten (it fails cleanly on the missing
+            // source instead).
+            var queuedJobIds = jobsUsingMedia
+                .Where(j => j.Status == ProcessingJobStatus.Queued)
+                .Select(j => j.ProcessingJobId)
+                .ToList();
+
+            if (queuedJobIds.Count > 0)
+            {
+                await _context.ProcessingJobs
+                    .Where(j => queuedJobIds.Contains(j.ProcessingJobId) && j.Status == ProcessingJobStatus.Queued)
+                    .ExecuteUpdateAsync(set => set
+                        .SetProperty(j => j.Status, ProcessingJobStatus.Canceled)
+                        .SetProperty(j => j.ErrorMessage, "The source media was deleted.")
+                        .SetProperty(j => j.CompletedAt, DateTime.UtcNow));
+            }
+
+            // Removed or detached explicitly rather than relying on database
+            // cascades, so exactly these rows change and nothing else.
+            var playlistEntries = await _context.PlaylistMedia.Where(pm => pm.MediaFileId == mediaFileId).ToListAsync();
+            _context.PlaylistMedia.RemoveRange(playlistEntries);
+
+            var bookmarks = await _context.MediaBookmarks.Where(b => b.MediaFileId == mediaFileId).ToListAsync();
+            _context.MediaBookmarks.RemoveRange(bookmarks);
+
+            // Job history is kept, without the link to the deleted media.
+            var linkedJobs = await _context.ProcessingJobs
+                .Where(j => j.MediaFileId == mediaFileId || j.OutputMediaFileId == mediaFileId)
+                .ToListAsync();
+
+            foreach (var job in linkedJobs)
+            {
+                if (job.MediaFileId == mediaFileId)
+                    job.MediaFileId = null;
+
+                if (job.OutputMediaFileId == mediaFileId)
+                    job.OutputMediaFileId = null;
+            }
+
+            _context.MediaFiles.Remove(media);
+
+            // Committed together with the deletion, so the S3 object is
+            // deleted eventually even if S3 is unavailable right now.
+            PendingStorageDeletion? pending = null;
+            if (!string.IsNullOrWhiteSpace(media.S3ObjectKey))
+            {
+                pending = _storageCleanup.Enqueue(media.S3ObjectKey, userId, "Media");
+            }
+
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            // The media is deleted at this point; a storage failure is retried
+            // in the background and is not an error for the user.
+            if (pending != null)
+            {
+                await _storageCleanup.TryDeleteAsync(new[] { pending });
+            }
+
+            return NoContent();
+        }
+
+        private static bool JobUsesMedia(ProcessingJob job, int mediaFileId)
+        {
+            if (job.MediaFileId == mediaFileId || job.OutputMediaFileId == mediaFileId)
+                return true;
+
+            // Grafting jobs list their sources in the parameters.
+            if (job.JobType != "MediaGrafting" || string.IsNullOrWhiteSpace(job.ParametersJson))
+                return false;
+
+            try
+            {
+                using var document = JsonDocument.Parse(job.ParametersJson);
+
+                if (!document.RootElement.TryGetProperty("MediaFileIds", out var ids) ||
+                    ids.ValueKind != JsonValueKind.Array)
+                {
+                    return false;
+                }
+
+                return ids.EnumerateArray().Any(id =>
+                    id.ValueKind == JsonValueKind.Number &&
+                    id.TryGetInt32(out var value) &&
+                    value == mediaFileId);
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
         }
 
 

@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 
 namespace FiloMediaPlayer.Services
 {
@@ -133,8 +133,10 @@ namespace FiloMediaPlayer.Services
             {
                 await MainThread.InvokeOnMainThreadAsync(async () =>
                 {
-                    if (Shell.Current != null)
-                        await Shell.Current.GoToAsync("//login");
+                    if (Shell.Current is AppShell shell)
+                        await shell.ShowLoginAsync();
+                    else if (Shell.Current != null)
+                        await Shell.Current.GoToAsync(AppShell.LoginRoute);
                 });
             }
             catch (Exception ex)

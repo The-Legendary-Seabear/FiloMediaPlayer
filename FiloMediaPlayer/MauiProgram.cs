@@ -90,6 +90,8 @@ namespace FiloMediaPlayer
             builder.Services.AddTransient<ManagePlaylistMediaPage>();
             builder.Services.AddTransient<ManageMediaPlaylistsPage>();
             builder.Services.AddTransient<MediaGraftingPage>();
+            builder.Services.AddTransient<EditThumbnailPage>();
+            builder.Services.AddTransient<ShowThumbnailsPage>();
 
 #if DEBUG
             builder.Logging.AddDebug();

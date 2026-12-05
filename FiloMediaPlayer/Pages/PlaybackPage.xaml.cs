@@ -1,4 +1,4 @@
-
+﻿
 using CommunityToolkit.Maui.Core;
 using CommunityToolkit.Maui.Views;
 using FiloMediaPlayer.Components;
@@ -103,6 +103,12 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
 
         BookmarkTimelineGraphics.Drawable = _bookmarkTimelineDrawable;
         _apiService = apiService;
+
+        // Show the playback mode actually in use instead of a blank picker.
+        // The items are listed in PlaybackMode order. The timeline is still
+        // empty, so the change handler does not rebuild anything here.
+        PlaybackModePicker.SelectedIndex = (int)_currentPlaybackMode;
+        UpdatePlaybackModeDescription();
 
         BookmarkPanel.SeekRequested += async (sender, seconds) =>
         {
@@ -1173,7 +1179,25 @@ public partial class PlaybackPage : ContentPage, IQueryAttributable
                 break;
         }
         UpdatePreviousButtonState();
+        UpdatePlaybackModeDescription();
         Debug.Print($"Playback mode: {_currentPlaybackMode}");
+    }
+
+    // One line under the mode picker explaining the mode in use. The texts
+    // describe what the Build*Future methods and MoveToNextSong do.
+    private void UpdatePlaybackModeDescription()
+    {
+        PlaybackModeDescription.Text = _currentPlaybackMode switch
+        {
+            PlaybackMode.ShuffleAll =>
+                "Plays every track once in a random order, then reshuffles.",
+            PlaybackMode.RandomNoRepeat =>
+                "Picks a random track each time, never the one that just played.",
+            PlaybackMode.TrueRandom =>
+                "Picks any track at random each time, so a track can play twice in a row.",
+            _ =>
+                "Plays tracks in the playlist's current order, then starts again from the top."
+        };
     }
 
     private void BuildShuffleAllFuture()

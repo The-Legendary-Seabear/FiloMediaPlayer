@@ -11,6 +11,11 @@ public partial class EditMediaPage : ContentPage, IQueryAttributable
     private bool _thumbnailsLoaded;
     private bool _isLoading;
     private bool _isSaving;
+    private bool _isDeleting;
+
+    // The saved title, so the delete dialog names the media as stored
+    // rather than an unsaved edit.
+    private string _mediaTitle = string.Empty;
 
     private CancellationTokenSource? _conversionCts;
     private int? _conversionJobId;
@@ -87,6 +92,7 @@ public partial class EditMediaPage : ContentPage, IQueryAttributable
                 }
 
                 MediaTitleEntry.Text = media.Title;
+                _mediaTitle = media.Title;
                 ThumbnailPicker.SelectedThumbnailId = media.ThumbnailId;
 
                 _mediaContentType = media.ContentType ?? string.Empty;
@@ -136,7 +142,7 @@ public partial class EditMediaPage : ContentPage, IQueryAttributable
 
     public async void OnSaveChangesClicked(object sender, EventArgs e)
     {
-        if (_isSaving)
+        if (_isSaving || _isDeleting)
             return;
 
         // Saving before the media loaded would overwrite it with blanks.
@@ -191,6 +197,54 @@ public partial class EditMediaPage : ContentPage, IQueryAttributable
 
             if (sender is Button finishedButton)
                 finishedButton.IsEnabled = true;
+        }
+    }
+
+    // Deletes the media file and removes it from its playlists. The
+    // playlists and the artwork it uses are kept. The server refuses while
+    // a conversion of this media is running.
+    private async void OnDeleteMediaClicked(object sender, EventArgs e)
+    {
+        if (_isSaving || _isDeleting)
+            return;
+
+        if (!_mediaLoaded)
+        {
+            await DisplayAlertAsync(
+                "Not Loaded",
+                "The media hasn't loaded yet, so it can't be deleted. Go back and open it again.",
+                "Close");
+            return;
+        }
+
+        _isDeleting = true;
+        DeleteButton.IsEnabled = false;
+        SaveButton.IsEnabled = false;
+
+        try
+        {
+            bool deleted = await DeletionPrompt.ConfirmAndDeleteAsync(
+                this,
+                _apiService,
+                $"api/media/{MediaFileId}",
+                "media",
+                _mediaTitle,
+                "It will be removed from every playlist. The playlists and its artwork will be kept.");
+
+            if (deleted)
+            {
+                // Nothing left to monitor for this media.
+                _conversionCts?.Cancel();
+
+                // The media list reloads when it reappears.
+                await Shell.Current.GoToAsync("..");
+            }
+        }
+        finally
+        {
+            _isDeleting = false;
+            DeleteButton.IsEnabled = true;
+            SaveButton.IsEnabled = true;
         }
     }
 
